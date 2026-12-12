@@ -1,0 +1,21 @@
+services:
+  holiday-bingo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: holiday-bingo
+    ports:
+      - "8080:8080"
+    environment:
+      - DEFAULT_CLIP_DURATION=${DEFAULT_CLIP_DURATION:-38}
+      - DATABASE_URL=${DATABASE_URL:-sqlite:////app/data/bingo.db}
+      - YOUTUBE_API_KEY=${YOUTUBE_API_KEY:-}
+      - SPOTIFY_CLIENT_ID=${SPOTIFY_CLIENT_ID:-}
+      - SPOTIFY_CLIENT_SECRET=${SPOTIFY_CLIENT_SECRET:-}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - MEDIA_DIR=/app/media
+      - STATIC_DIR=/app/static
+    volumes:
+      - ./data:/app/data
+      - ./media:/app/media
+    restart: unless-stopped

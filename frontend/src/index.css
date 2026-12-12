@@ -1,0 +1,175 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #051412;
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(220, 38, 56, 0.24), transparent 38%),
+      radial-gradient(circle at 88% 10%, rgba(250, 204, 72, 0.18), transparent 36%),
+      radial-gradient(circle at 50% 48%, rgba(20, 96, 72, 0.22), transparent 55%),
+      radial-gradient(circle at 50% 98%, rgba(190, 232, 255, 0.16), transparent 40%);
+    background-attachment: fixed;
+    min-height: 100vh;
+  }
+}
+
+/* Festive Candy-Cane & Gold Ribbon Accent */
+.candy-cane-strip {
+  background: repeating-linear-gradient(
+    -45deg,
+    #d93848 0px,
+    #d93848 10px,
+    #fff7eb 10px,
+    #fff7eb 18px,
+    #1f8a5b 18px,
+    #1f8a5b 28px,
+    #f7ca4f 28px,
+    #f7ca4f 34px
+  );
+}
+
+/* Festive Equalizer Bars */
+@keyframes eqBounce {
+  0%, 100% {
+    transform: scaleY(0.22);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eqBounce 0.9s ease-in-out infinite;
+}
+
+.eq-bar-paused {
+  transform: scaleY(0.24);
+  transition: transform 0.3s ease;
+}
+
+/* Twinkling Christmas Lights */
+@keyframes bulbTwinkle {
+  0%, 100% {
+    opacity: 1;
+    filter: brightness(1.15);
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.62;
+    filter: brightness(0.8);
+    transform: scale(0.92);
+  }
+}
+
+.christmas-bulb {
+  animation: bulbTwinkle 2.4s ease-in-out infinite;
+}
+
+/* Rich Layered Snowfall with Gentle Sway */
+@keyframes snowDriftFall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(var(--snow-drift, 22px), 22vh, 0) rotate(90deg);
+  }
+  50% {
+    transform: translate3d(calc(var(--snow-drift, 22px) * -0.5), 52vh, 0) rotate(180deg);
+  }
+  75% {
+    transform: translate3d(var(--snow-drift, 22px), 80vh, 0) rotate(270deg);
+  }
+  100% {
+    transform: translate3d(0, 110vh, 0) rotate(360deg);
+  }
+}
+
+.snowflake-rich {
+  position: fixed;
+  top: -24px;
+  color: rgba(240, 249, 255, 0.88);
+  text-shadow: 0 0 8px rgba(200, 235, 255, 0.75);
+  animation-name: snowDriftFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+/* Twinkling star sparkles inside Mystery Stage */
+@keyframes starSparkle {
+  0%, 100% {
+    opacity: 0.2;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.25);
+  }
+}
+
+.star-twinkle {
+  animation: starSparkle 3.2s ease-in-out infinite;
+}
+
+/* Answer reveal entrance */
+@keyframes revealPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.94) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-reveal {
+  animation: revealPop 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(5, 20, 18, 0.85);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(247, 202, 79, 0.32);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(247, 202, 79, 0.55);
+}
+
+/* Print Styles for Bingo Cards */
+@media print {
+  @page {
+    size: letter portrait;
+    margin: 0.4in;
+  }
+
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #111827 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-card-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-page-break {
+    break-after: page;
+    page-break-after: always;
+  }
+}
