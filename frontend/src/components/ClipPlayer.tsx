@@ -68,6 +68,7 @@ interface YTPlayerInstance {
   stopVideo: () => void;
   seekTo: (seconds: number, allowSeekAhead: boolean) => void;
   getCurrentTime: () => number;
+  getPlayerState?: () => number;
   setVolume: (vol: number) => void;
   mute: () => void;
   unMute: () => void;
@@ -162,6 +163,8 @@ interface ClipPlayerProps {
   isRevealed: boolean;
   mysteryMode: boolean;
   bigScreen?: boolean;
+  showControls?: boolean;
+  nextLoading?: boolean;
   externalPlayNonce?: number;
   externalPlaybackState?: 'idle' | 'playing' | 'paused';
   onToggleReveal?: () => void;
@@ -182,6 +185,8 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
   isRevealed,
   mysteryMode,
   bigScreen = false,
+  showControls,
+  nextLoading = false,
   externalPlayNonce,
   externalPlaybackState,
   onToggleReveal,
@@ -214,11 +219,23 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
   const spotifyPlayerRef = useRef<SpotifyPlayerInstance | null>(null);
 
   const rafRef = useRef<number | null>(null);
+  const intervalRef = useRef<number | null>(null);
   const startedWallRef = useRef<number | null>(null);
   const elapsedOffsetRef = useRef<number>(0);
   const isPlayingRef = useRef(false);
   const isMutedRef = useRef(false);
   const lastNonceRef = useRef<number | undefined>(externalPlayNonce);
+  const latestClipRef = useRef<ClipItem | null>(clip);
+  const completedStopAtRef = useRef<number>(0);
+  const mediaStartOffsetRef = useRef<number>(0);
+  const startTimerRef = useRef<((clipRef: ClipItem, resumeFromElapsed: number) => void) | null>(
+    null
+  );
+  const stopAllEnginesRef = useRef<((resetProgress?: boolean) => void) | null>(null);
+  const onPlaybackChangeRef = useRef(onPlaybackChange);
+
+  latestClipRef.current = clip;
+  onPlaybackChangeRef.current = onPlaybackChange;
 
   const duration = clip?.duration_seconds ?? 38;
   const startSeconds = clip?.start_seconds ?? 30;
@@ -251,6 +268,10 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
+    }
+    if (intervalRef.current !== null) {
+      window.clearInterval(intervalRef.current);
+      intervalRef.current = null;
     }
     startedWallRef.current = null;
   }, []);
@@ -335,10 +356,69 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
           iv_load_policy: 3,
           playsinline: 1,
           start: clip.start_seconds,
+          end: clip.start_seconds + clip.duration_seconds,
         },
         events: {
           onReady: () => {
             if (!cancelled) setYtReady(true);
+          },
+          onStateChange: (evt) => {
+            if (cancelled) return;
+            const activeClip = latestClipRef.current;
+            if (!activeClip || activeClip.media_source !== 'youtube') return;
+
+            const states = window.YT?.PlayerState;
+            if (!states) return;
+
+            if (evt.data === states.PLAYING) {
+              // Suppress any buffering race resume right after auto-stop
+              if (performance.now() - completedStopAtRef.current < 1500) {
+                try {
+                  evt.target.pauseVideo();
+                } catch {
+                  // ignore
+                }
+                return;
+              }
+
+              let ytPos = activeClip.start_seconds;
+              try {
+                ytPos = evt.target.getCurrentTime();
+              } catch {
+                // fallback
+              }
+
+              const endAt = activeClip.start_seconds + activeClip.duration_seconds;
+              if (ytPos >= endAt - 0.05) {
+                completedStopAtRef.current = performance.now();
+                setElapsed(activeClip.duration_seconds);
+                stopAllEnginesRef.current?.(false);
+                onPlaybackChangeRef.current?.('paused', false);
+                return;
+              }
+
+              // If user clicked Play directly inside the YouTube iframe, sync countdown & auto-stop
+              if (!isPlayingRef.current) {
+                const ytElapsed =
+                  ytPos >= activeClip.start_seconds ? ytPos - activeClip.start_seconds : 0;
+                isPlayingRef.current = true;
+                setIsPlaying(true);
+                startTimerRef.current?.(activeClip, ytElapsed);
+                onPlaybackChangeRef.current?.('playing', false);
+              }
+            } else if (evt.data === states.PAUSED) {
+              if (isPlayingRef.current) {
+                stopTimer();
+                isPlayingRef.current = false;
+                setIsPlaying(false);
+                onPlaybackChangeRef.current?.('paused', false);
+              }
+            } else if (evt.data === states.ENDED) {
+              completedStopAtRef.current = performance.now();
+              setElapsed(activeClip.duration_seconds);
+              stopAllEnginesRef.current?.(false);
+              onPlaybackChangeRef.current?.('paused', false);
+            }
           },
           onError: (evt) => {
             if (cancelled) return;
@@ -361,7 +441,7 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [clip?.id, clip?.media_source, clip?.youtube_video_id, clip?.start_seconds, clip?.duration_seconds, stopAllEngines]);
+  }, [clip?.id, clip?.media_source, clip?.youtube_video_id, clip?.start_seconds, clip?.duration_seconds, stopAllEngines, stopTimer]);
 
   // Destroy YouTube player on unmount or when leaving YouTube source
   useEffect(() => {
@@ -396,6 +476,7 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
 
   // Reset playback state when active clip changes
   useEffect(() => {
+    completedStopAtRef.current = 0;
     stopAllEngines(true);
     setStatusMessage(null);
   }, [clip?.id, stopAllEngines]);
@@ -444,8 +525,8 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
       elapsedOffsetRef.current = resumeFromElapsed;
       startedWallRef.current = performance.now();
 
-      const tick = () => {
-        if (!isPlayingRef.current || startedWallRef.current === null) return;
+      const updateStep = (): boolean => {
+        if (!isPlayingRef.current || startedWallRef.current === null) return false;
 
         let currentElapsed =
           elapsedOffsetRef.current + (performance.now() - startedWallRef.current) / 1000;
@@ -453,8 +534,13 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
         // Sync with authoritative media clock when available
         if (clipRef.media_source === 'youtube' && ytPlayerRef.current) {
           try {
+            const ytState = ytPlayerRef.current.getPlayerState?.();
             const ytPos = ytPlayerRef.current.getCurrentTime();
-            if (ytPos >= baseStart && ytPos <= baseStart + targetDuration + 2) {
+            if (ytState === window.YT?.PlayerState.ENDED) {
+              currentElapsed = targetDuration;
+            } else if (ytPos >= baseStart + targetDuration) {
+              currentElapsed = targetDuration;
+            } else if (ytPos >= baseStart) {
               currentElapsed = ytPos - baseStart;
             }
           } catch {
@@ -469,7 +555,9 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
             ? htmlVideoRef.current
             : htmlAudioRef.current;
           if (mediaEl && !Number.isNaN(mediaEl.currentTime)) {
-            currentElapsed = Math.max(0, mediaEl.currentTime - baseStart);
+            const refStart =
+              clipRef.media_source === 'itunes' ? mediaStartOffsetRef.current : baseStart;
+            currentElapsed = Math.max(0, mediaEl.currentTime - refStart);
             if (mediaEl.ended) {
               currentElapsed = targetDuration;
             }
@@ -518,19 +606,33 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
         }
 
         if (clampedElapsed >= targetDuration) {
+          completedStopAtRef.current = performance.now();
           setElapsed(targetDuration);
           stopAllEngines(false);
           onPlaybackChange?.('paused', false);
-          return;
+          return false;
         }
 
-        rafRef.current = requestAnimationFrame(tick);
+        return true;
+      };
+
+      const tick = () => {
+        if (updateStep()) {
+          rafRef.current = requestAnimationFrame(tick);
+        }
       };
 
       rafRef.current = requestAnimationFrame(tick);
+      // Backup interval ensures auto-pause fires on time even if rAF is throttled
+      intervalRef.current = window.setInterval(() => {
+        updateStep();
+      }, 200);
     },
     [onPlaybackChange, spotifyDeviceId, stopAllEngines, stopTimer]
   );
+
+  startTimerRef.current = startPrecisionTimer;
+  stopAllEnginesRef.current = stopAllEngines;
 
   const playClip = useCallback(
     async (fromBeginning = false) => {
@@ -541,6 +643,7 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
         fromBeginning || elapsed >= clip.duration_seconds - 0.25 ? 0 : elapsed;
       const seekTarget = clip.start_seconds + resumeElapsed;
 
+      completedStopAtRef.current = 0;
       isPlayingRef.current = true;
       setIsPlaying(true);
 
@@ -555,7 +658,7 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
               ytPlayerRef.current.loadVideoById({
                 videoId: clip.youtube_video_id,
                 startSeconds: clip.start_seconds,
-                endSeconds: clip.start_seconds + clip.duration_seconds + 2,
+                endSeconds: clip.start_seconds + clip.duration_seconds,
               });
             } else {
               ytPlayerRef.current.seekTo(seekTarget, true);
@@ -638,6 +741,7 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
               Number.isFinite(mediaEl.duration) && mediaEl.duration > 0
                 ? Math.min(seekTarget, Math.max(0, mediaEl.duration - 2))
                 : seekTarget;
+            mediaStartOffsetRef.current = maxStart - resumeElapsed;
             mediaEl.currentTime = maxStart;
             await mediaEl.play();
             startPrecisionTimer(clip, resumeElapsed);
@@ -979,6 +1083,11 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
             src={clip.local_file_path}
             className="absolute inset-0 h-full w-full bg-black object-contain"
             playsInline
+            onEnded={() => {
+              setElapsed(duration);
+              stopAllEngines(false);
+              onPlaybackChange?.('paused', false);
+            }}
           />
         )}
 
@@ -988,19 +1097,51 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
             src={clip.itunes_preview_url}
             className="absolute inset-0 h-full w-full bg-black object-contain"
             playsInline
+            onEnded={() => {
+              setElapsed(duration);
+              stopAllEngines(false);
+              onPlaybackChange?.('paused', false);
+            }}
           />
         )}
 
         {clip.media_source === 'itunes' && clip.itunes_preview_url && !isItunesVideo && (
-          <audio ref={htmlAudioRef} src={clip.itunes_preview_url} preload="auto" />
+          <audio
+            ref={htmlAudioRef}
+            src={clip.itunes_preview_url}
+            preload="auto"
+            onEnded={() => {
+              setElapsed(duration);
+              stopAllEngines(false);
+              onPlaybackChange?.('paused', false);
+            }}
+          />
         )}
 
         {clip.media_source === 'local' && clip.local_file_path && !isLocalVideo && (
-          <audio ref={htmlAudioRef} src={clip.local_file_path} preload="auto" />
+          <audio
+            ref={htmlAudioRef}
+            src={clip.local_file_path}
+            preload="auto"
+            onEnded={() => {
+              setElapsed(duration);
+              stopAllEngines(false);
+              onPlaybackChange?.('paused', false);
+            }}
+          />
         )}
 
         {clip.media_source === 'spotify' && clip.spotify_preview_url && (
-          <audio ref={htmlAudioRef} src={clip.spotify_preview_url} preload="auto" />
+          <audio
+            ref={htmlAudioRef}
+            src={clip.spotify_preview_url}
+            preload="auto"
+            onEnded={() => {
+              setElapsed(duration);
+              stopAllEngines(false);
+              onPlaybackChange?.('paused', false);
+            }}
+          />
         )}
 
         {/* Revealed View for Audio-Only Sources (iTunes Audio / Spotify / Local Audio / Unlinked) */}
@@ -1276,8 +1417,8 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
         />
       </div>
 
-      {/* Host Playback Controls */}
-      {!bigScreen && (
+      {/* Playback & Stage Controls */}
+      {(showControls ?? !bigScreen) && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1346,10 +1487,12 @@ export const ClipPlayer: React.FC<ClipPlayerProps> = ({
             {onNextRandom && (
               <button
                 onClick={onNextRandom}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-gold-400/35 bg-gold-400/10 px-4 py-2.5 text-sm font-semibold text-gold-200 transition hover:bg-gold-400/20"
+                disabled={nextLoading}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-gold-400/45 bg-gradient-to-r from-gold-400/20 to-holly-500/20 px-4 py-2.5 text-sm font-bold text-gold-200 transition hover:from-gold-400/30 hover:to-holly-500/30 disabled:opacity-60"
+                title="Shuffle and call the next random uncalled clip (N)"
               >
-                <Shuffle className="h-4 w-4" />
-                Next Clip
+                <Shuffle className={`h-4 w-4 ${nextLoading ? 'animate-spin' : ''}`} />
+                Next / Shuffle
                 <kbd className="ml-1 rounded bg-black/25 px-1.5 py-0.5 font-mono text-[10px]">
                   N
                 </kbd>
